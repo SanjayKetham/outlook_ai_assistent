@@ -1,0 +1,205 @@
+"""Outlook-related endpoints.
+
+Supports fetching messages via Microsoft Graph (using a user-provided access
+token and optional custom GET URL) and falls back to clearly-labelled sample
+messages when no token is configured so the UI is immediately usable.
+Tokens are never logged and never returned by any endpoint.
+"""
+from __future__ import annotations
+
+from typing import Literal
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.config import (
+    Settings,
+    clear_runtime_graph_config,
+    get_settings,
+    set_runtime_graph_config,
+)
+from app.services.outlook_service import fetch_messages_list, send_new_message, send_reply_message
+from app.services.sample_data import SAMPLE_MESSAGES, SAMPLE_PROFILE
+
+router = APIRouter(prefix="/api/outlook", tags=["outlook"])
+
+
+class GraphConfigRequest(BaseModel):
+    access_token: str | None = Field(default=None, max_length=16_000)
+    messages_url: str | None = Field(default=None, max_length=2_000)
+
+
+class ReplyRequest(BaseModel):
+    message_id: str = Field(..., min_length=1, max_length=1_000)
+    body: str = Field(..., min_length=1, max_length=50_000)
+    mode: Literal["reply", "reply_all", "forward"] = "reply"
+    to_addresses: list[str] = Field(default_factory=list)
+
+
+class SendMailRequest(BaseModel):
+    subject: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=50_000)
+    to_addresses: list[str] = Field(default_factory=list)
+    cc_addresses: list[str] = Field(default_factory=list)
+    bcc_addresses: list[str] = Field(default_factory=list)
+
+
+def _status_payload(settings: Settings) -> dict:
+    return {
+        "graph_configured": bool(settings.graph_access_token),
+        "graph_url_configured": bool(settings.graph_messages_url),
+        "ai_configured": settings.ai_enabled,
+        "ai_model_set": bool(settings.ai_model),
+        "ai_model": settings.ai_model or None,
+        "history_enabled": bool(settings.graph_access_token),
+    }
+
+
+@router.get("/status")
+async def status(settings: Settings = Depends(get_settings)):
+    """Connection/config status. Never returns tokens or secret values."""
+    return _status_payload(settings)
+
+
+@router.post("/config")
+async def update_graph_config(payload: GraphConfigRequest):
+    """Store temporary Graph token / GET URL in backend process memory only."""
+    if payload.messages_url:
+        parsed = urlparse(payload.messages_url.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="GET URL must be a valid http(s) URL.")
+        if parsed.netloc.lower() != "graph.microsoft.com":
+            raise HTTPException(
+                status_code=400,
+                detail="Only graph.microsoft.com URLs are allowed for Microsoft Graph fetches.",
+            )
+
+    set_runtime_graph_config(
+        access_token=payload.access_token,
+        messages_url=payload.messages_url,
+    )
+    return _status_payload(get_settings())
+
+
+@router.delete("/config")
+async def reset_graph_config():
+    """Clear temporary runtime Graph token / GET URL."""
+    clear_runtime_graph_config()
+    return _status_payload(get_settings())
+
+
+@router.get("/messages")
+async def list_messages(
+    folder: str = Query(default="inbox"),
+    top: int = Query(default=25, ge=1, le=50),
+    search: str | None = Query(default=None),
+    settings: Settings = Depends(get_settings),
+):
+    """Return mail messages from Microsoft Graph, or labelled sample data when unconfigured."""
+    if not settings.graph_access_token:
+        folder_key = folder.lower()
+        items = [m for m in SAMPLE_MESSAGES if m["folder"] == folder_key] if folder_key in {"inbox", "sentitems", "drafts"} else []
+        if search:
+            q = search.strip().lower()
+            items = [
+                m for m in items
+                if q in m["subject"].lower()
+                or q in m["from_name"].lower()
+                or q in m["body_preview"].lower()
+            ]
+        return {
+            "source": "sample",
+            "profile": SAMPLE_PROFILE,
+            "folder": folder_key,
+            "error": None,
+            "messages": items[:top],
+        }
+
+    messages, profile, err = await fetch_messages_list(
+        settings,
+        folder=folder,
+        top=top,
+        search=search,
+    )
+    if err:
+        return {
+            "source": "error",
+            "profile": profile,
+            "folder": folder.lower(),
+            "error": err,
+            "messages": [],
+        }
+
+    return {
+        "source": "graph",
+        "profile": profile,
+        "folder": folder.lower(),
+        "error": None,
+        "messages": messages,
+    }
+
+
+@router.post("/reply")
+async def reply_to_message(
+    payload: ReplyRequest,
+    settings: Settings = Depends(get_settings),
+):
+    """Send a reply, reply-all, or forward for an email via Microsoft Graph."""
+    text = payload.body.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Reply message cannot be empty.")
+
+    if payload.message_id.startswith("sample-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Sample emails cannot be sent. Connect a Microsoft Graph token with Mail.Send permission first.",
+        )
+
+    if not settings.graph_access_token:
+        raise HTTPException(
+            status_code=400,
+            detail="No Microsoft Graph access token configured. Connect Graph first.",
+        )
+
+    ok, status_code, err = await send_reply_message(
+        settings,
+        message_id=payload.message_id,
+        comment=text,
+        mode=payload.mode,
+        to_addresses=payload.to_addresses,
+    )
+    if not ok:
+        raise HTTPException(status_code=status_code if 400 <= status_code < 600 else 502, detail=err or "Could not send reply.")
+
+    label = {"reply": "Reply", "reply_all": "Reply all", "forward": "Forward"}[payload.mode]
+    return {"sent": True, "mode": payload.mode, "message": f"{label} sent via Microsoft Graph."}
+
+
+@router.post("/send")
+async def send_mail(
+    payload: SendMailRequest,
+    settings: Settings = Depends(get_settings),
+):
+    """Send a brand-new email via Microsoft Graph /me/sendMail."""
+    if not settings.graph_access_token:
+        raise HTTPException(
+            status_code=400,
+            detail="No Microsoft Graph access token configured. Connect Graph with Mail.Send permission first.",
+        )
+
+    ok, status_code, err = await send_new_message(
+        settings,
+        subject=payload.subject.strip(),
+        body=payload.body,
+        to_addresses=payload.to_addresses,
+        cc_addresses=payload.cc_addresses,
+        bcc_addresses=payload.bcc_addresses,
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=status_code if 400 <= status_code < 600 else 502,
+            detail=err or "Could not send email.",
+        )
+
+    return {"sent": True, "message": "Email sent via Microsoft Graph."}

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Outlook add-in manifest (schema 1.1).
+     Confirm the schema/requirements version against current Microsoft docs before
+     distributing; this targets the classic Mail host for the POC. -->
+<OfficeApp xmlns="http://schemas.microsoft.com/office/taskpaneapp/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:type="MailApp">
+  <Id>11111111-2222-3333-4444-555555555555</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Contoso R&amp;D</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Outlook AI Assistant"/>
+  <Description DefaultValue="Summarize email and draft a reply with approved AI."/>
+  <IconUrl DefaultValue="https://localhost:8443/assets/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://localhost:8443/assets/icon-64.png"/>
+  <SupportUrl DefaultValue="https://example.com/support"/>
+  <AppDomains>
+    <AppDomain>https://localhost:8443</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Mailbox"/>
+  </Hosts>
+  <Requirements>
+    <Sets DefaultMinVersion="1.1">
+      <Set Name="Mailbox" MinVersion="1.1"/>
+    </Sets>
+  </Requirements>
+  <Permissions>ReadItem</Permissions>
+  <!-- Dev-only: HTTPS localhost. Replace with the production URL for deployment. -->
+  <FunctionFile url="https://localhost:8443/commands/commands.js"/>
+  <!-- Dev-only sideload setup. Sideload requires a trusted HTTPS certificate. -->
+  <Settings>
+    <AddInPermissions>ReadItem</AddInPermissions>
+    <SourceLocation DefaultValue="https://localhost:8443/taskpane.html"/>
+  </Settings>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneapp/1.1">
+    <Hosts>
+      <Host xsi:type="Mailbox">
+        <DesktopFormFactors>
+          <!-- Shortcut button on the Message ribbon; opens the task pane. -->
+          <FunctionFile url="https://localhost:8443/commands/commands.js"/>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="MessagesGroup">
+                <Label>AI Assistant</Label>
+                <Icon>
+                  <bt:Url xsi:type="Image">https://localhost:8443/assets/icon-32.png</bt:Url>
+                  <bt:Size xsi:type="Integer">32</bt:Size>
+                </Icon>
+                <Control xsi:type="Button" id="SummarizeButton">
+                  <Label>Summarize Email</Label>
+                  <Supertip>
+                    <ToolTip>Summarize this email with AI</ToolTip>
+                  </Supertip>
+                  <Icon>
+                    <bt:Url xsi:type="Image">https://localhost:8443/assets/icon-32.png</bt:Url>
+                    <bt:Size xsi:type="Integer">32</bt:Size>
+                  </Icon>
+                  <FunctionId>cmdSummarize</FunctionId>
+                  <TaskpaneId>Taskpane</TaskpaneId>
+                  <Enabled>true</Enabled>
+                </Control>
+                <Control xsi:type="Button" id="DraftReplyButton">
+                  <Label>AI Draft Reply</Label>
+                  <Supertip>
+                    <ToolTip>Draft a reply with AI, then review before sending</ToolTip>
+                  </Supertip>
+                  <Icon>
+                    <bt:Url xsi:type="Image">https://localhost:8443/assets/icon-32.png</bt:Url>
+                    <bt:Size xsi:type="Integer">32</bt:Size>
+                  </Icon>
+                  <FunctionId>cmdDraftReply</FunctionId>
+                  <TaskpaneId>Taskpane</TaskpaneId>
+                  <Enabled>true</Enabled>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactors>
+      </Host>
+    </Hosts>
+  </VersionOverrides>
+</OfficeApp>
