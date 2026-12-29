@@ -134,8 +134,21 @@ async def list_messages(
         folder_key = folder.lower()
         if folder_key == "drafts":
             items = list(_SAMPLE_DRAFTS) + [m for m in SAMPLE_MESSAGES if m["folder"] == "drafts"]
-        elif folder_key in {"inbox", "sentitems"}:
-            items = [m for m in SAMPLE_MESSAGES if m["folder"] == folder_key]
+        elif folder_key == "inbox":
+            inbox_items = [m for m in SAMPLE_MESSAGES if m["folder"] == "inbox"]
+            conv_ids = {m["conversation_id"] for m in inbox_items if m.get("conversation_id")}
+            sent_matches = (
+                [
+                    m
+                    for m in SAMPLE_MESSAGES
+                    if m["folder"] == "sentitems" and m.get("conversation_id") in conv_ids
+                ]
+                if not search
+                else []
+            )
+            items = inbox_items + sent_matches
+        elif folder_key == "sentitems":
+            items = [m for m in SAMPLE_MESSAGES if m["folder"] == "sentitems"]
         else:
             items = []
         if search:

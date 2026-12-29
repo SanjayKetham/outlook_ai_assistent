@@ -166,6 +166,7 @@ export default function App() {
 
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
+  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [loadingMessages, setLoadingMessages] = useState(true);
   const replyDraftIdsRef = useRef<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -291,13 +292,49 @@ export default function App() {
   }, [effectiveMessages, folder, focusedTab]);
 
   const groupedMessages = useMemo(() => {
-    const groups: { label: string; items: MailMessage[] }[] = [];
-    const order = ["Pinned", "Today", "Last Week", "Older"];
-    const buckets: Record<string, MailMessage[]> = {};
+    // Group follow-up emails into Outlook-style conversation threads.
+    type ThreadItem = {
+      key: string;
+      latest: MailMessage;
+      messages: MailMessage[];
+      hasUnread: boolean;
+      isPinned: boolean;
+    };
+
+    const threadMap = new Map<string, MailMessage[]>();
     for (const m of visibleMessages) {
-      const label = m.is_pinned ? "Pinned" : m.group || "Older";
+      const normalizedSubj = m.subject.replace(/^(re|fwd|fw)\s*:\s*/i, "").trim().toLowerCase();
+      const key = m.conversation_id || normalizedSubj || m.id;
+      const list = threadMap.get(key) ?? [];
+      list.push(m);
+      threadMap.set(key, list);
+    }
+
+    const threads: ThreadItem[] = [];
+    for (const [key, list] of threadMap.entries()) {
+      const sorted = [...list].sort(
+        (a, b) => new Date(b.received_at).getTime() - new Date(a.received_at).getTime(),
+      );
+      threads.push({
+        key,
+        latest: sorted[0],
+        messages: sorted,
+        hasUnread: sorted.some((m) => !m.is_read),
+        isPinned: sorted.some((m) => m.is_pinned),
+      });
+    }
+    threads.sort(
+      (a, b) =>
+        new Date(b.latest.received_at).getTime() - new Date(a.latest.received_at).getTime(),
+    );
+
+    const groups: { label: string; items: ThreadItem[] }[] = [];
+    const order = ["Pinned", "Today", "Last Week", "Older"];
+    const buckets: Record<string, ThreadItem[]> = {};
+    for (const thread of threads) {
+      const label = thread.isPinned ? "Pinned" : thread.latest.group || "Older";
       if (!buckets[label]) buckets[label] = [];
-      buckets[label].push(m);
+      buckets[label].push(thread);
     }
     for (const label of order) {
       if (buckets[label]?.length) groups.push({ label, items: buckets[label] });
@@ -523,7 +560,7 @@ export default function App() {
       setComposerBody("");
       setComposerTo("");
       void loadFolderCounts();
-      if (folder === "drafts") void loadMessages("drafts", searchQuery);
+      if (folder === "drafts" || folder === "inbox") void loadMessages(folder, searchQuery);
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : "Could not send reply.");
     } finally {
@@ -1282,61 +1319,224 @@ export default function App() {
                         <ChevronDownIcon size={13} className="text-gray-500" />
                         {group.label}
                       </div>
-                      {group.items.map((msg) => {
+                      {group.items.map((thread) => {
+                        const msg = thread.latest;
+                        const isMulti = thread.messages.length > 1;
+                        const isExpanded = Boolean(expandedThreads[thread.key]);
+                        const threadSelected = thread.messages.some((m) => m.id === selectedId);
                         const selected = msg.id === selectedId;
+                        const toggleExpand = (e: React.MouseEvent) => {
+                          e.stopPropagation();
+                          setExpandedThreads((prev) => ({
+                            ...prev,
+                            [thread.key]: !prev[thread.key],
+                          }));
+                        };
+
+                        if (isMulti && isExpanded) {
+                          return (
+                            <div
+                              key={thread.key}
+                              className="border-b border-[#e5e5e5] bg-[#f8f9fa]"
+                            >
+                              {/* Expanded Conversation Header */}
+                              <div
+                                onClick={toggleExpand}
+                                className="flex cursor-pointer items-start gap-1.5 px-2 py-2 hover:bg-[#f0f2f5]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={toggleExpand}
+                                  className="mt-0.5 rounded p-0.5 text-[#616161] hover:bg-[#e1e1e1]"
+                                  aria-label="Collapse conversation"
+                                >
+                                  <ChevronDownIcon size={13} />
+                                </button>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span
+                                      className={`truncate text-[13px] ${
+                                        thread.hasUnread
+                                          ? "font-semibold text-[#111]"
+                                          : "font-medium text-[#242424]"
+                                      }`}
+                                    >
+                                      {msg.from_name}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1 text-gray-400">
+                                      {msg.has_attachments && <PaperclipIcon size={12} />}
+                                      {msg.is_flagged && (
+                                        <FlagIcon size={12} className="text-[#c50f1f]" />
+                                      )}
+                                      {msg.is_pinned && (
+                                        <PinIcon size={12} className="text-[#0f6cbd]" />
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="truncate text-[12px] text-[#424242]">
+                                    {msg.subject}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Indented Follow-up Messages */}
+                              <div className="space-y-px border-t border-[#ececec] bg-white">
+                                {thread.messages.map((item) => {
+                                  const itemSelected = item.id === selectedId;
+                                  const isSent = item.folder === "sentitems";
+                                  return (
+                                    <button
+                                      key={item.id}
+                                      type="button"
+                                      onClick={() => selectMessage(item)}
+                                      className={`relative flex w-full flex-col gap-0.5 border-b border-[#f3f3f3] py-2 pr-3 pl-8 text-left transition last:border-b-0 ${
+                                        itemSelected
+                                          ? "bg-[#ebf3fc] ring-1 ring-inset ring-[#b4d6fa]"
+                                          : "hover:bg-[#f5f5f5]"
+                                      }`}
+                                    >
+                                      {(itemSelected || !item.is_read) && (
+                                        <span className="absolute top-0 bottom-0 left-0 w-[3px] bg-[#0f6cbd]" />
+                                      )}
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span
+                                          className={`truncate text-[12.5px] ${
+                                            item.is_read
+                                              ? "font-medium text-[#242424]"
+                                              : "font-semibold text-[#111]"
+                                          }`}
+                                        >
+                                          {item.from_name}
+                                        </span>
+                                        <div className="flex shrink-0 items-center gap-1 text-gray-400">
+                                          {item.has_attachments && <PaperclipIcon size={11} />}
+                                          {item.is_flagged && (
+                                            <FlagIcon size={11} className="text-[#c50f1f]" />
+                                          )}
+                                          {item.is_pinned && (
+                                            <PinIcon size={11} className="text-[#0f6cbd]" />
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <p
+                                          className={`truncate text-[11.5px] ${
+                                            item.is_read
+                                              ? "text-[#616161]"
+                                              : "font-medium text-[#0f6cbd]"
+                                          }`}
+                                        >
+                                          {item.body_preview}
+                                        </p>
+                                        {isSent ? (
+                                          <span className="shrink-0 rounded bg-[#edebe9] px-1.5 py-0.5 text-[10px] font-medium text-[#605e5c]">
+                                            Sent Items
+                                          </span>
+                                        ) : (
+                                          <span className="shrink-0 text-[11px] text-[#616161]">
+                                            {formatListTime(item.received_at)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        }
+
                         return (
                           <button
-                            key={msg.id}
+                            key={thread.key}
                             type="button"
                             onClick={() => selectMessage(msg)}
-                            className={`relative flex w-full flex-col gap-0.5 border-b border-[#f0f0f0] px-3 py-2.5 text-left transition ${
-                              selected
+                            className={`relative flex w-full items-start gap-1.5 border-b border-[#f0f0f0] py-2.5 pr-3 ${
+                              isMulti ? "pl-1.5" : "pl-3"
+                            } text-left transition ${
+                              selected || threadSelected
                                 ? "bg-[#ebf3fc] ring-1 ring-inset ring-[#b4d6fa]"
                                 : "hover:bg-[#f5f5f5]"
                             }`}
                           >
-                            {selected && (
+                            {(selected || threadSelected || thread.hasUnread) && (
                               <span className="absolute top-0 bottom-0 left-0 w-[3px] bg-[#0f6cbd]" />
                             )}
-                            {!msg.is_read && !selected && (
-                              <span className="absolute top-0 bottom-0 left-0 w-[3px] bg-[#0f6cbd]" />
+                            {isMulti && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={toggleExpand}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setExpandedThreads((prev) => ({
+                                      ...prev,
+                                      [thread.key]: !prev[thread.key],
+                                    }));
+                                  }
+                                }}
+                                className="mt-0.5 shrink-0 rounded p-0.5 text-[#616161] hover:bg-[#dce8f5]"
+                                title="Expand conversation"
+                                aria-label="Expand conversation"
+                              >
+                                <ChevronRightIcon size={13} />
+                              </span>
                             )}
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                {msg.is_external && (
-                                  <span className="shrink-0 rounded bg-[#edebe9] px-1 py-0.5 text-[10px] font-medium text-[#605e5c]">
-                                    External
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  {msg.is_external && (
+                                    <span className="shrink-0 rounded bg-[#edebe9] px-1 py-0.5 text-[10px] font-medium text-[#605e5c]">
+                                      External
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`truncate text-[13px] ${
+                                      thread.hasUnread
+                                        ? "font-semibold text-[#111]"
+                                        : "font-normal text-[#242424]"
+                                    }`}
+                                  >
+                                    {msg.from_name}
                                   </span>
-                                )}
+                                  {isMulti && (
+                                    <span className="shrink-0 rounded-full bg-[#e1e9f4] px-1.5 py-0.2 text-[10px] font-semibold text-[#0f548c]">
+                                      {thread.messages.length}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1 text-gray-400">
+                                  {msg.has_attachments && <PaperclipIcon size={12} />}
+                                  {msg.is_flagged && (
+                                    <FlagIcon size={12} className="text-[#c50f1f]" />
+                                  )}
+                                  {msg.is_pinned && (
+                                    <PinIcon size={12} className="text-[#0f6cbd]" />
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2">
                                 <span
-                                  className={`truncate text-[13px] ${
-                                    msg.is_read ? "font-normal text-[#242424]" : "font-semibold text-[#111]"
+                                  className={`truncate text-[12.5px] ${
+                                    thread.hasUnread
+                                      ? "font-semibold text-[#0f6cbd]"
+                                      : "text-[#424242]"
                                   }`}
                                 >
-                                  {msg.from_name}
+                                  {msg.subject}
+                                </span>
+                                <span className="shrink-0 text-[11px] text-[#616161]">
+                                  {formatListTime(msg.received_at)}
                                 </span>
                               </div>
-                              <div className="flex shrink-0 items-center gap-1 text-gray-400">
-                                {msg.has_attachments && <PaperclipIcon size={12} />}
-                                {msg.is_flagged && <FlagIcon size={12} className="text-[#c50f1f]" />}
-                                {msg.is_pinned && <PinIcon size={12} className="text-[#0f6cbd]" />}
-                              </div>
-                            </div>
 
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className={`truncate text-[12.5px] ${
-                                  msg.is_read ? "text-[#424242]" : "font-semibold text-[#0f6cbd]"
-                                }`}
-                              >
-                                {msg.subject}
-                              </span>
-                              <span className="shrink-0 text-[11px] text-[#616161]">
-                                {formatListTime(msg.received_at)}
-                              </span>
+                              <p className="truncate text-[12px] text-[#616161]">
+                                {msg.body_preview}
+                              </p>
                             </div>
-
-                            <p className="truncate text-[12px] text-[#616161]">{msg.body_preview}</p>
                           </button>
                         );
                       })}

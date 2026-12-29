@@ -277,7 +277,39 @@ async def fetch_messages_list(
             or q in m["body_preview"].lower()
         ]
 
-    return messages[: max(1, min(top, 50))], profile, None
+    inbox_slice = messages[: max(1, min(top, 50))]
+
+    # Pull matching Sent Items replies so Inbox threads show your follow-up replies too.
+    if folder_key == "inbox" and not search and inbox_slice:
+        conv_ids = {m["conversation_id"] for m in inbox_slice if m.get("conversation_id")}
+        existing_ids = {m["id"] for m in inbox_slice if m.get("id")}
+        if conv_ids:
+            try:
+                sent_url = f"{settings.graph_base_url}/me/mailFolders/sentitems/messages"
+                sent_params = {
+                    "$select": SELECT_FIELDS,
+                    "$top": 40,
+                    "$orderby": "receivedDateTime desc",
+                }
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    sent_resp = await client.get(sent_url, params=sent_params, headers=headers)
+                    if sent_resp.status_code == 200:
+                        sent_data = sent_resp.json()
+                        for raw in sent_data.get("value", []):
+                            if not isinstance(raw, dict):
+                                continue
+                            cid = raw.get("conversationId")
+                            mid = raw.get("id")
+                            if cid in conv_ids and mid not in existing_ids:
+                                inbox_slice.append(
+                                    _serialize_message(raw, "sentitems", user_domain=user_domain)
+                                )
+                                existing_ids.add(mid)
+            except httpx.HTTPError:
+                # Optional enrichment; never fail the Inbox load if sentitems fails.
+                pass
+
+    return inbox_slice, profile, None
 
 
 async def fetch_related_messages(
