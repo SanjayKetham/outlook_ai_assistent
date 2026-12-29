@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { composeWithAi, sendNewMail } from "../services/api";
+import { composeWithAi, saveNewDraft, sendNewMail } from "../services/api";
 import {
   ChevronDownIcon,
   CopyIcon,
@@ -20,6 +20,7 @@ interface Props {
   onChange: (patch: Partial<{ to: string; cc: string; bcc: string; subject: string; body: string }>) => void;
   onDiscard: () => void;
   onSent: (message: string) => void;
+  onDraftSaved?: () => void;
 }
 
 function splitAddresses(raw: string): string[] {
@@ -40,9 +41,12 @@ export function NewMailComposer({
   onChange,
   onDiscard,
   onSent,
+  onDraftSaved,
 }: Props) {
   const [showBcc, setShowBcc] = useState(Boolean(bcc));
   const [sending, setSending] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [draftId, setDraftId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -68,12 +72,37 @@ export function NewMailComposer({
         to_addresses: toList,
         cc_addresses: splitAddresses(cc),
         bcc_addresses: splitAddresses(bcc),
+        draft_id: draftId,
       });
+      setDraftId(null);
       onSent(res.message || "Email sent via Microsoft Graph.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send email.");
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    setSavingDraft(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await saveNewDraft({
+        subject: subject.trim(),
+        body,
+        to_addresses: splitAddresses(to),
+        cc_addresses: splitAddresses(cc),
+        bcc_addresses: splitAddresses(bcc),
+        draft_id: draftId,
+      });
+      if (res.draft_id) setDraftId(res.draft_id);
+      setNotice(res.message || "Saved to Drafts.");
+      onDraftSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save draft.");
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -155,6 +184,15 @@ export function NewMailComposer({
           >
             <SparkleIcon size={13} className="text-[#185abd]" />
             Draft with AI
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSaveDraft()}
+            disabled={savingDraft}
+            className="inline-flex items-center gap-1 rounded border border-[#d6d6d6] bg-white px-2.5 py-1.5 text-xs font-medium text-[#242424] hover:bg-[#f3f2f1] disabled:opacity-50"
+          >
+            {savingDraft ? "Saving…" : "Save draft"}
           </button>
         </div>
 

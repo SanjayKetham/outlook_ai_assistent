@@ -321,6 +321,21 @@ async def fetch_related_messages(
     return messages[: limit + 1]
 
 
+async def delete_message(settings: Settings, message_id: str) -> None:
+    """Best-effort delete of a saved draft after sending it."""
+    if not settings.graph_access_token or not message_id:
+        return
+    url = f"{settings.graph_base_url}/me/messages/{quote(message_id, safe='')}"
+    headers = {"Authorization": f"Bearer {settings.graph_access_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.delete(url, headers=headers)
+            if resp.status_code not in (200, 204, 404):
+                logger.warning("Graph delete draft HTTP %s", resp.status_code)
+    except httpx.HTTPError as exc:
+        logger.warning("Graph delete draft error: %s", exc.__class__.__name__)
+
+
 async def send_reply_message(
     settings: Settings,
     *,
@@ -328,6 +343,7 @@ async def send_reply_message(
     comment: str,
     mode: str = "reply",
     to_addresses: list[str] | None = None,
+    draft_id: str | None = None,
 ) -> tuple[bool, int, str | None]:
     """Send a reply, reply-all, or forward via Microsoft Graph.
 
@@ -367,6 +383,8 @@ async def send_reply_message(
         return False, 502, "Could not reach Microsoft Graph to send the reply."
 
     if resp.status_code in (200, 202, 204):
+        if draft_id:
+            await delete_message(settings, draft_id)
         return True, resp.status_code, None
     if resp.status_code == 401:
         return False, 401, "Microsoft Graph access token is invalid or expired (401). Paste a fresh token."
@@ -389,6 +407,7 @@ async def send_new_message(
     to_addresses: list[str],
     cc_addresses: list[str] | None = None,
     bcc_addresses: list[str] | None = None,
+    draft_id: str | None = None,
 ) -> tuple[bool, int, str | None]:
     """Send a new email via Microsoft Graph POST /me/sendMail.
 
@@ -438,6 +457,8 @@ async def send_new_message(
         return False, 502, "Could not reach Microsoft Graph to send the email."
 
     if resp.status_code in (200, 202, 204):
+        if draft_id:
+            await delete_message(settings, draft_id)
         return True, resp.status_code, None
     if resp.status_code == 401:
         return False, 401, "Microsoft Graph access token is invalid or expired (401). Paste a fresh token."
@@ -448,3 +469,191 @@ async def send_new_message(
             "Your Graph token does not have Mail.Send permission (403). Add Mail.Send scope to send directly.",
         )
     return False, resp.status_code, f"Microsoft Graph returned HTTP {resp.status_code} while sending the email."
+
+
+async def fetch_folder_counts(settings: Settings) -> dict[str, int]:
+    """Return folder counts from Microsoft Graph (totalItemCount for drafts, unreadItemCount otherwise)."""
+    if not settings.graph_access_token:
+        return {}
+    url = f"{settings.graph_base_url}/me/mailFolders"
+    params = {"$select": "displayName,totalItemCount,unreadItemCount", "$top": 25}
+    headers = {"Authorization": f"Bearer {settings.graph_access_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, params=params, headers=headers)
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+    except httpx.HTTPError:
+        return {}
+
+    name_map = {
+        "inbox": "inbox",
+        "drafts": "drafts",
+        "sent items": "sentitems",
+        "deleted items": "deleteditems",
+        "junk email": "junkemail",
+        "archive": "archive",
+    }
+    counts: dict[str, int] = {}
+    for folder in data.get("value", []):
+        if not isinstance(folder, dict):
+            continue
+        display = (folder.get("displayName") or "").strip().lower()
+        key = name_map.get(display)
+        if not key:
+            continue
+        if key == "drafts":
+            counts[key] = int(folder.get("totalItemCount") or 0)
+        else:
+            counts[key] = int(folder.get("unreadItemCount") or 0)
+    return counts
+
+
+async def save_reply_draft(
+    settings: Settings,
+    *,
+    message_id: str,
+    comment: str,
+    mode: str = "reply",
+    draft_id: str | None = None,
+) -> tuple[dict | None, int, str | None]:
+    """Create or update a reply draft in Outlook's Drafts folder via Microsoft Graph.
+
+    Requires Mail.ReadWrite permission. Returns (draft_dict, http_status, error_message).
+    """
+    if not settings.graph_access_token:
+        return None, 400, "No Microsoft Graph access token is configured."
+
+    headers = {
+        "Authorization": f"Bearer {settings.graph_access_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = None
+            if draft_id:
+                patch_url = f"{settings.graph_base_url}/me/messages/{quote(draft_id, safe='')}"
+                resp = await client.patch(
+                    patch_url,
+                    json={"body": {"contentType": "Text", "content": comment}},
+                    headers=headers,
+                )
+                # If the previously saved draft was deleted or sent in Outlook, recreate it.
+                if resp.status_code == 404:
+                    logger.info("Saved draft not found (404); recreating via createReply.")
+                    draft_id = None
+                    resp = None
+            if resp is None:
+                action = "createReplyAll" if mode == "reply_all" else "createReply"
+                create_url = f"{settings.graph_base_url}/me/messages/{quote(message_id, safe='')}/{action}"
+                resp = await client.post(create_url, json={"comment": comment}, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.warning("Graph save_reply_draft error: %s", exc.__class__.__name__)
+        return None, 502, "Could not reach Microsoft Graph to save the draft."
+
+    if resp.status_code in (200, 201):
+        try:
+            data = resp.json()
+            return {"id": data.get("id") or draft_id, "subject": data.get("subject") or ""}, resp.status_code, None
+        except ValueError:
+            return {"id": draft_id, "subject": ""}, resp.status_code, None
+    err_suffix = ""
+    if resp.status_code >= 400:
+        try:
+            err_info = (resp.json() or {}).get("error") or {}
+            err_code = err_info.get("code")
+            err_msg = err_info.get("message")
+            logger.warning(
+                "Graph save_reply_draft HTTP %s (%s): %s",
+                resp.status_code,
+                err_code,
+                err_msg,
+            )
+            if err_code or err_msg:
+                detail_text = f"{err_code}: {err_msg}" if err_code and err_msg else str(err_code or err_msg)
+                err_suffix = f" ({detail_text[:200]})"
+        except ValueError:
+            logger.warning("Graph save_reply_draft HTTP %s", resp.status_code)
+    if resp.status_code == 401:
+        return None, 401, "Microsoft Graph access token is invalid or expired (401). Paste a fresh token."
+    if resp.status_code == 403:
+        return (
+            None,
+            403,
+            "Your Graph token needs Mail.ReadWrite permission (403) to save drafts in Outlook.",
+        )
+    if resp.status_code == 404:
+        return None, 404, f"Original message or draft was not found in Microsoft Graph (404).{err_suffix}"
+    return None, resp.status_code, f"Microsoft Graph returned HTTP {resp.status_code} while saving the draft.{err_suffix}"
+
+
+async def save_new_draft(
+    settings: Settings,
+    *,
+    subject: str,
+    body: str,
+    to_addresses: list[str] | None = None,
+    cc_addresses: list[str] | None = None,
+    bcc_addresses: list[str] | None = None,
+    draft_id: str | None = None,
+) -> tuple[dict | None, int, str | None]:
+    """Create or update a new mail draft in Outlook's Drafts folder via Microsoft Graph.
+
+    Requires Mail.ReadWrite permission. Returns (draft_dict, http_status, error_message).
+    """
+    if not settings.graph_access_token:
+        return None, 400, "No Microsoft Graph access token is configured."
+
+    def _to_recipients(addrs: list[str] | None) -> list[dict]:
+        return [
+            {"emailAddress": {"address": a.strip()}}
+            for a in (addrs or [])
+            if a and a.strip()
+        ]
+
+    payload: dict[str, object] = {
+        "subject": subject,
+        "body": {"contentType": "Text", "content": body},
+    }
+    to_list = _to_recipients(to_addresses)
+    cc_list = _to_recipients(cc_addresses)
+    bcc_list = _to_recipients(bcc_addresses)
+    if to_list:
+        payload["toRecipients"] = to_list
+    if cc_list:
+        payload["ccRecipients"] = cc_list
+    if bcc_list:
+        payload["bccRecipients"] = bcc_list
+
+    headers = {
+        "Authorization": f"Bearer {settings.graph_access_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if draft_id:
+                url = f"{settings.graph_base_url}/me/messages/{quote(draft_id, safe='')}"
+                resp = await client.patch(url, json=payload, headers=headers)
+            else:
+                url = f"{settings.graph_base_url}/me/messages"
+                resp = await client.post(url, json=payload, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.warning("Graph save_new_draft error: %s", exc.__class__.__name__)
+        return None, 502, "Could not reach Microsoft Graph to save the draft."
+
+    if resp.status_code in (200, 201):
+        try:
+            data = resp.json()
+            return {"id": data.get("id") or draft_id, "subject": data.get("subject") or subject}, resp.status_code, None
+        except ValueError:
+            return {"id": draft_id, "subject": subject}, resp.status_code, None
+    if resp.status_code == 401:
+        return None, 401, "Microsoft Graph access token is invalid or expired (401). Paste a fresh token."
+    if resp.status_code == 403:
+        return (
+            None,
+            403,
+            "Your Graph token needs Mail.ReadWrite permission (403) to save drafts in Outlook.",
+        )
+    return None, resp.status_code, f"Microsoft Graph returned HTTP {resp.status_code} while saving the draft."

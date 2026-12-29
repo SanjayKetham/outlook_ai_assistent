@@ -61,8 +61,10 @@ import {
 import {
   ApiError,
   draftReply,
+  getFolderCounts,
   getMessages,
   getStatus,
+  saveReplyDraft,
   sendReply,
   summarizeEmail,
 } from "./services/api";
@@ -163,7 +165,9 @@ export default function App() {
   const [ribbonTab, setRibbonTab] = useState<"File" | "Home" | "View" | "Help">("Home");
 
   const [messages, setMessages] = useState<MailMessage[]>([]);
+  const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
   const [loadingMessages, setLoadingMessages] = useState(true);
+  const replyDraftIdsRef = useRef<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -226,6 +230,15 @@ export default function App() {
     }
   }, []);
 
+  const loadFolderCounts = useCallback(async () => {
+    try {
+      const res = await getFolderCounts();
+      setFolderCounts(res.counts);
+    } catch {
+      // Non-fatal: sidebar still works without counts.
+    }
+  }, []);
+
   const loadMessages = useCallback(async (targetFolder: string, q: string) => {
     setLoadingMessages(true);
     setMailError(null);
@@ -238,6 +251,7 @@ export default function App() {
       setSelectedId((prev) =>
         prev && res.messages.some((m) => m.id === prev) ? prev : res.messages[0]?.id ?? null,
       );
+      void loadFolderCounts();
     } catch (err) {
       setSource("error");
       setMessages([]);
@@ -245,7 +259,7 @@ export default function App() {
     } finally {
       setLoadingMessages(false);
     }
-  }, []);
+  }, [loadFolderCounts]);
 
   useEffect(() => {
     void loadStatus();
@@ -445,7 +459,31 @@ export default function App() {
 
   const handleInsertDraft = (body: string) => {
     openComposer("Reply", body);
-    setComposerNotice("AI draft inserted for your review. Click Send when ready — nothing is sent automatically.");
+    if (!selectedEmail) return;
+    setComposerNotice("Saving draft to Outlook Drafts…");
+    void saveReplyDraft({
+      message_id: selectedEmail.id,
+      body,
+      subject: selectedEmail.subject,
+      to_address: selectedEmail.from_address,
+      to_name: selectedEmail.from_name,
+      mode: "reply",
+      draft_id: replyDraftIdsRef.current[selectedEmail.id] ?? null,
+    })
+      .then((res) => {
+        if (res.draft_id) replyDraftIdsRef.current[selectedEmail.id] = res.draft_id;
+        setComposerNotice(res.message || "Saved to Drafts.");
+        void loadFolderCounts();
+        if (folder === "drafts") void loadMessages("drafts", searchQuery);
+      })
+      .catch((err: unknown) => {
+        setComposerNotice(null);
+        setComposerError(
+          err instanceof Error
+            ? `Inserted into reply, but not saved to Outlook Drafts: ${err.message}`
+            : "Inserted into reply, but could not save to Outlook Drafts.",
+        );
+      });
   };
 
   const handleSendReply = async () => {
@@ -478,10 +516,14 @@ export default function App() {
         body: trimmed,
         mode: modeMap[composerMode],
         to_addresses: toAddresses,
+        draft_id: replyDraftIdsRef.current[selectedEmail.id] ?? null,
       });
+      delete replyDraftIdsRef.current[selectedEmail.id];
       setComposerNotice(res.message || "Reply sent via Microsoft Graph.");
       setComposerBody("");
       setComposerTo("");
+      void loadFolderCounts();
+      if (folder === "drafts") void loadMessages("drafts", searchQuery);
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : "Could not send reply.");
     } finally {
@@ -1079,7 +1121,18 @@ export default function App() {
                         }`}
                       >
                         <Icon size={16} />
-                        <span className="truncate">{f.label}</span>
+                        <span className="flex-1 truncate text-left">{f.label}</span>
+                        {Boolean(folderCounts[f.id]) && (
+                          <span
+                            className={`ml-auto rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                              f.id === "drafts"
+                                ? "text-[#0f548c]"
+                                : "text-[#0f6cbd]"
+                            }`}
+                          >
+                            {folderCounts[f.id]}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1114,7 +1167,18 @@ export default function App() {
                         }`}
                       >
                         <Icon size={16} />
-                        <span className="truncate">{f.label}</span>
+                        <span className="flex-1 truncate text-left">{f.label}</span>
+                        {Boolean(folderCounts[f.id]) && (
+                          <span
+                            className={`ml-auto rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                              f.id === "drafts"
+                                ? "text-[#0f548c]"
+                                : "text-[#0f6cbd]"
+                            }`}
+                          >
+                            {folderCounts[f.id]}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1303,6 +1367,10 @@ export default function App() {
                   onChange={(patch) => setNewMailDraft((prev) => ({ ...prev, ...patch }))}
                   onDiscard={handleDiscardNewMail}
                   onSent={handleNewMailSent}
+                  onDraftSaved={() => {
+                    void loadFolderCounts();
+                    if (folder === "drafts") void loadMessages("drafts", searchQuery);
+                  }}
                 />
               ) : !selectedEmail ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-gray-500">

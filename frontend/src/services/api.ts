@@ -100,6 +100,7 @@ export interface SendReplyPayload {
   body: string;
   mode: "reply" | "reply_all" | "forward";
   to_addresses?: string[];
+  draft_id?: string | null;
 }
 
 export interface SendReplyResult {
@@ -118,6 +119,7 @@ export interface SendMailPayload {
   to_addresses: string[];
   cc_addresses?: string[];
   bcc_addresses?: string[];
+  draft_id?: string | null;
 }
 
 export async function sendNewMail(
@@ -137,6 +139,43 @@ export async function composeWithAi(payload: {
 
 export async function getStatus(): Promise<OutlookStatus> {
   return request<OutlookStatus>("/api/outlook/status");
+}
+
+export async function getFolderCounts(): Promise<{
+  source: "graph" | "sample";
+  counts: Record<string, number>;
+}> {
+  return request("/api/outlook/folders");
+}
+
+export interface SaveDraftResult {
+  saved: boolean;
+  source: "graph" | "sample";
+  draft_id: string | null;
+  message: string;
+}
+
+export async function saveReplyDraft(payload: {
+  message_id: string;
+  body: string;
+  subject?: string;
+  to_address?: string;
+  to_name?: string;
+  mode?: "reply" | "reply_all";
+  draft_id?: string | null;
+}): Promise<SaveDraftResult> {
+  return post<SaveDraftResult>("/api/outlook/drafts/reply", payload);
+}
+
+export async function saveNewDraft(payload: {
+  subject: string;
+  body: string;
+  to_addresses: string[];
+  cc_addresses?: string[];
+  bcc_addresses?: string[];
+  draft_id?: string | null;
+}): Promise<SaveDraftResult> {
+  return post<SaveDraftResult>("/api/outlook/drafts/new", payload);
 }
 
 export async function saveGraphConfig(payload: {
