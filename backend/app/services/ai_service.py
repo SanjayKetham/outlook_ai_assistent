@@ -106,16 +106,22 @@ def _messages_for(task: str, content: str) -> list[dict[str, str]]:
             "Do not rename keys or nest them."
         ),
         "draft_reply": (
-            "Write a professional reply FROM the email recipient TO the sender. "
-            "Greet the sender appropriately, and NEVER sign off with the sender's name "
-            "(use the provided recipient name if given, otherwise '[Your Name]'). "
-            "Match the sender's tone and the email's language. "
-            "Do not invent facts, promises, or timelines; if information is "
-            "missing, use a neutral placeholder the user can edit. "
-            "Return a JSON object with EXACTLY these keys: "
+            "You are writing a REPLY email on behalf of the user (the recipient) back to the sender. "
+            "RULES:\n"
+            "1. Greet the sender using the name in 'GREET THIS PERSON IN YOUR REPLY'.\n"
+            "2. Sign off using the name in 'YOUR NAME (SIGN OFF AS)'. Never sign with the sender's name.\n"
+            "3. Directly ANSWER, ACKNOWLEDGE, or RESPOND to what the sender asked.\n"
+            "4. NEVER copy, paraphrase, or repeat the incoming email's sentences as if you are asking them.\n"
+            "5. Keep it concise, natural, and professional (3-5 sentences). Do not invent dates/commitments; "
+            "use a neutral placeholder like [time] if needed.\n"
+            "Example:\n"
+            "Incoming from Alex: 'Can we start the Q1 report today and discuss tasks?'\n"
+            "Good reply: '{\"body\": \"Hi Alex,\\n\\nThanks for reaching out. Yes, I\\'m available to start on the Q1 report today. "
+            "Let\\'s connect at [time] to align on the initial tasks, requirements, and next steps.\\n\\nBest regards,\\n[Your Name]\", "
+            "\"action_items\": [\"Confirm a meeting time with Alex\"]}'\n"
+            "Return ONLY a JSON object with EXACTLY these keys: "
             '{"body": "<full reply email text>", '
-            '"action_items": ["<follow-up actions the user must take after replying>"]}. '
-            "Do not rename keys or nest them."
+            '"action_items": ["<follow-up actions the user must take>"]}.'
         ),
         "compose": (
             "Write a clear, professional new email based on the user's instruction. "
@@ -131,7 +137,12 @@ def _messages_for(task: str, content: str) -> list[dict[str, str]]:
     ]
 
 
-def _chat_completion(provider: _Provider, messages: list[dict[str, str]]) -> str:
+def _chat_completion(
+    provider: _Provider,
+    messages: list[dict[str, str]],
+    *,
+    temperature: float = 0.2,
+) -> str:
     """Call the provider and return the assistant's raw text.
 
     Retrying once on malformed output is deliberate: transient provider issues
@@ -142,7 +153,7 @@ def _chat_completion(provider: _Provider, messages: list[dict[str, str]]) -> str
     payload = {
         "model": provider.model,
         "messages": messages,
-        "temperature": 0.2,
+        "temperature": temperature,
         "max_tokens": 450,
         "response_format": {"type": "json_object"},
     }
@@ -242,7 +253,8 @@ async def _call(task: str, content: str, schema: dict, settings: Settings) -> di
     # model does not block other requests on the same worker.
     import asyncio
 
-    raw = await asyncio.to_thread(_chat_completion, provider, messages)
+    temp = 0.45 if task in ("draft_reply", "compose") else 0.2
+    raw = await asyncio.to_thread(_chat_completion, provider, messages, temperature=temp)
     return _parse_schema(raw, schema)
 
 
