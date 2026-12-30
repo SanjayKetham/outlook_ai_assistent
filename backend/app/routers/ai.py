@@ -14,6 +14,7 @@ from app.core.exceptions import AppError
 from app.models.ai_response import ComposeResponse
 from app.models.email import EmailContext
 from app.services.ai_service import run_with_fallback
+from app.services.chunk_summarizer import summarize_emails_hierarchically
 from app.services.history_service import select_history
 from app.services.outlook_service import fetch_related_messages
 from app.services.reply_generator import generate_reply
@@ -38,6 +39,12 @@ class ComposeRequest(BaseModel):
     to_addresses: list[str] = Field(default_factory=list)
     subject_hint: str | None = None
     user_name: str | None = None
+
+
+class BatchSummarizeRequest(BaseModel):
+    emails: list[EmailContext] = Field(..., min_length=1, max_length=1_000)
+    chunk_size: int | None = Field(default=None, ge=1, le=25)
+    chunk_max_chars: int | None = Field(default=None, ge=1_000, le=20_000)
 
 
 async def _build_context_email(payload: EmailContext) -> EmailContext:
@@ -132,3 +139,33 @@ async def compose_new(
 
     result = await run_with_fallback("compose", content, settings, fallback_factory=_fallback)
     return _response(result, False)
+
+
+@router.post("/summarize-batch")
+async def summarize_batch(
+    payload: BatchSummarizeRequest,
+    settings: Settings = Depends(get_settings),
+):
+    """Hierarchical chunk-based summarization for large threads or 100-1,000 emails."""
+    batch = await summarize_emails_hierarchically(
+        payload.emails,
+        settings,
+        chunk_size=payload.chunk_size,
+        chunk_max_chars=payload.chunk_max_chars,
+    )
+    return {
+        "mode": batch.mode,
+        "provider": batch.provider,
+        "total_emails": batch.total_emails,
+        "chunks_processed": batch.chunks_processed,
+        "batch_summaries": [
+            {
+                "chunk": step.chunk,
+                "email_count": step.email_count,
+                "summary": step.summary,
+            }
+            for step in batch.batch_summaries
+        ],
+        "summary": batch.summary.model_dump(),
+        "notice": batch.notice,
+    }

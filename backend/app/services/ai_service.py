@@ -105,6 +105,18 @@ def _messages_for(task: str, content: str) -> list[dict[str, str]]:
             '"deadlines": ["<dates or deadlines mentioned, or empty array>"]}. '
             "Do not rename keys or nest them."
         ),
+        "rolling_summary": (
+            "You are maintaining a COMPACT ROLLING SUMMARY across a large batch of emails. "
+            "Merge the PREVIOUS SUMMARY (if provided) with the NEW EMAIL BATCH into ONE concise, "
+            "updated JSON summary. Keep all still-relevant facts, action items, and deadlines without "
+            "duplicating items or copying raw email bodies. "
+            "Return a JSON object with EXACTLY these keys: "
+            '{"summary": "<3-4 sentence updated overall summary>", '
+            '"key_points": ["<up to 8 most important concrete facts>"], '
+            '"action_items": ["<up to 8 pending actions>"], '
+            '"deadlines": ["<dates or deadlines mentioned, or empty array>"]}. '
+            "Do not rename keys or nest them."
+        ),
         "draft_reply": (
             "You are writing a REPLY email on behalf of the user (the recipient) back to the sender. "
             "RULES:\n"
@@ -286,9 +298,9 @@ async def run_with_fallback(
     for model output in a demo or a review.
     """
     try:
-        if task == "summary":
-            result = await summarize(content, settings)
-            return AIResult(mode="ai", provider=settings.ai_model or "configured", summary=result)
+        if task in ("summary", "rolling_summary"):
+            data = await _call(task, content, SUMMARY_SCHEMA, settings)
+            return AIResult(mode="ai", provider=settings.ai_model or "configured", summary=SummaryResponse(**data))
         if task == "compose":
             composed = await compose_email(content, settings)
             return AIResult(mode="ai", provider=settings.ai_model or "configured", compose=composed)
@@ -298,7 +310,7 @@ async def run_with_fallback(
         # str(exc) carries the human-facing reason without leaking provider internals.
         logger.warning("AI unavailable (%s); using labelled fallback: %s", exc.code, str(exc))
         fallback = fallback_factory()
-        if task == "summary":
+        if task in ("summary", "rolling_summary"):
             return AIResult(
                 mode="fallback",
                 summary=fallback,

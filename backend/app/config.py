@@ -6,7 +6,7 @@ supply their own values. Secrets are never logged and never committed.
 """
 from __future__ import annotations
 
-import os
+import os 
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -43,6 +43,8 @@ class Settings:
     max_input_chars: int = 20_000
     max_history_messages: int = 5
     max_history_chars: int = 8_000
+    chunk_batch_size: int = 5
+    chunk_max_chars: int = 6_000
 
     # Browser origins allowed to call the API during development.
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://localhost:3000")
@@ -71,6 +73,8 @@ class Settings:
             max_input_chars=int(_env("MAX_INPUT_CHARS", "20000")),
             max_history_messages=int(_env("MAX_HISTORY_MESSAGES", "5")),
             max_history_chars=int(_env("MAX_HISTORY_CHARS", "8000")),
+            chunk_batch_size=int(_env("CHUNK_BATCH_SIZE", "5")),
+            chunk_max_chars=int(_env("CHUNK_MAX_CHARS", "6000")),
             cors_origins=origins,
         )
 

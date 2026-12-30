@@ -82,6 +82,34 @@ export async function summarizeEmail(
   return post("/api/ai/summarize", { email, include_history: includeHistory }, signal);
 }
 
+export interface BatchSummaryStep {
+  chunk: number;
+  email_count: number;
+  summary: string;
+}
+
+export interface BatchSummarizeResponse {
+  mode: "ai" | "fallback";
+  provider: string;
+  total_emails: number;
+  chunks_processed: number;
+  batch_summaries: BatchSummaryStep[];
+  summary: SummaryResponse;
+  notice?: string | null;
+}
+
+export async function summarizeBatch(
+  emails: EmailContext[],
+  options?: { chunk_size?: number; chunk_max_chars?: number },
+  signal?: AbortSignal,
+): Promise<BatchSummarizeResponse> {
+  return post(
+    "/api/ai/summarize-batch",
+    { emails, ...options },
+    signal,
+  );
+}
+
 export async function draftReply(
   email: EmailContext,
   includeHistory: boolean,

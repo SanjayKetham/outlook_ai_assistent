@@ -5,6 +5,7 @@ from app.config import Settings
 from app.models.ai_response import AIResult, SummaryResponse
 from app.models.email import EmailContext
 from app.services.ai_service import run_with_fallback
+from app.services.chunk_summarizer import summarize_emails_hierarchically
 from app.services.email_processor import clean_email_body
 
 
@@ -41,6 +42,17 @@ async def summarize_email(
         parts.append("Related earlier messages (context only, do not summarize):")
         parts.extend(f"- [{h.sender.address}] {h.subject}: {h.body_text[:1500]}" for h in history)
     content = "\n\n".join(parts)
+
+    # Auto-switch to hierarchical chunking when input + history exceeds the safe chunk budget.
+    if len(content) > settings.chunk_max_chars:
+        batch = await summarize_emails_hierarchically([*history, context], settings)
+        return AIResult(
+            mode=batch.mode,
+            provider=batch.provider,
+            used_history=bool(history),
+            summary=batch.summary,
+            notice=batch.notice,
+        )
 
     return await run_with_fallback(
         "summary",

@@ -20,10 +20,12 @@ interface Props {
   summary: SummaryResponse | null;
   draft: DraftReplyResponse | null;
   hasSelectedEmail: boolean;
+  threadEmailCount?: number;
   onClose: () => void;
   onTabChange: (tab: AiTab) => void;
   onToggleHistory: (next: boolean) => void;
   onRun: (tab: AiTab) => void;
+  onSummarizeThread?: () => void;
   onInsertDraft: (body: string) => void;
 }
 
@@ -41,10 +43,12 @@ export function AiPane({
   summary,
   draft,
   hasSelectedEmail,
+  threadEmailCount = 1,
   onClose,
   onTabChange,
   onToggleHistory,
   onRun,
+  onSummarizeThread,
   onInsertDraft,
 }: Props) {
   if (!open) return null;
@@ -129,6 +133,17 @@ export function AiPane({
           <SparkleIcon size={14} />
           {tab === "summarize" ? "Summarize this email" : "Generate draft reply"}
         </button>
+
+        {tab === "summarize" && threadEmailCount > 1 && onSummarizeThread && (
+          <button
+            type="button"
+            onClick={onSummarizeThread}
+            disabled={loading}
+            className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-[#0f6cbd] bg-white px-3 py-1.5 text-xs font-medium text-[#0f6cbd] hover:bg-[#ebf3fc] disabled:opacity-50"
+          >
+            Summarize full thread ({threadEmailCount} emails)
+          </button>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto">

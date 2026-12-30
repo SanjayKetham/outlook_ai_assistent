@@ -66,6 +66,7 @@ import {
   getStatus,
   saveReplyDraft,
   sendReply,
+  summarizeBatch,
   summarizeEmail,
 } from "./services/api";
 import type { DraftReplyResponse, SummaryResponse } from "./types/ai";
@@ -349,6 +350,56 @@ export default function App() {
     () => effectiveMessages.find((m) => m.id === selectedId) ?? null,
     [effectiveMessages, selectedId],
   );
+
+  const selectedThreadEmails = useMemo(() => {
+    if (!selectedEmail) return [];
+    const norm = selectedEmail.subject.replace(/^(re|fwd|fw)\s*:\s*/i, "").trim().toLowerCase();
+    const key = selectedEmail.conversation_id || norm || selectedEmail.id;
+    return effectiveMessages
+      .filter((m) => {
+        const mNorm = m.subject.replace(/^(re|fwd|fw)\s*:\s*/i, "").trim().toLowerCase();
+        return (m.conversation_id || mNorm || m.id) === key;
+      })
+      .sort((a, b) => new Date(a.received_at).getTime() - new Date(b.received_at).getTime());
+  }, [effectiveMessages, selectedEmail]);
+
+  const handleSummarizeThread = useCallback(async () => {
+    if (selectedThreadEmails.length < 2) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setAiPaneOpen(true);
+    setAiTab("summarize");
+    setAiLoading(true);
+    setAiError(null);
+    setAiNotice(null);
+    setSummary(null);
+
+    try {
+      const payload = selectedThreadEmails.map((m) => ({
+        subject: m.subject,
+        sender: { name: m.from_name, address: m.from_address },
+        body_text: m.body_text || m.body_preview,
+        conversation_id: m.conversation_id,
+        message_id: m.id,
+      }));
+      const res = await summarizeBatch(payload, { chunk_size: 5 }, controller.signal);
+      if (controller.signal.aborted) return;
+      setAiMode(res.mode);
+      setAiProvider(res.provider);
+      setSummary(res.summary);
+      setAiNotice(
+        res.notice ??
+          `Summarized ${res.total_emails} emails in ${res.chunks_processed} chunk${res.chunks_processed === 1 ? "" : "s"}.`,
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setAiError(err instanceof ApiError ? err.message : "Could not summarize thread.");
+    } finally {
+      if (!controller.signal.aborted) setAiLoading(false);
+    }
+  }, [selectedThreadEmails]);
 
   const selectMessage = (msg: MailMessage) => {
     setNewMailOpen(false);
@@ -1883,10 +1934,12 @@ export default function App() {
               summary={summary}
               draft={draft}
               hasSelectedEmail={Boolean(selectedEmail)}
+              threadEmailCount={selectedThreadEmails.length}
               onClose={() => setAiPaneOpen(false)}
               onTabChange={setAiTab}
               onToggleHistory={setIncludeHistory}
               onRun={(t) => void runAi(t, true)}
+              onSummarizeThread={() => void handleSummarizeThread()}
               onInsertDraft={handleInsertDraft}
             />
           </div>
