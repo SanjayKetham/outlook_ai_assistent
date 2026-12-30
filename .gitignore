@@ -3,6 +3,10 @@
 backend/.env
 *.local
 
+# Local vector store / runtime data (NEVER commit indexed email content)
+backend/data/
+data/
+
 # Python
 __pycache__/
 *.pyc

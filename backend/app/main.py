@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.core.exceptions import AppError
-from app.routers import ai, outlook
+from app.routers import ai, outlook, rag
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("outlook_ai_assistant")
@@ -43,6 +43,7 @@ def create_app() -> FastAPI:
 
     app.include_router(outlook.router)
     app.include_router(ai.router)
+    app.include_router(rag.router)
 
     @app.get("/health")
     async def health():

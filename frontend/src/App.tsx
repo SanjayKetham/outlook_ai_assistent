@@ -162,6 +162,72 @@ export default function App() {
   const [favoritesOpen, setFavoritesOpen] = useState(true);
   const [accountOpen, setAccountOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("outlook_sidebar_w"));
+      return saved >= 160 && saved <= 360 ? saved : 208;
+    } catch {
+      return 208;
+    }
+  });
+  const [listWidth, setListWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("outlook_list_w"));
+      return saved >= 220 && saved <= 560 ? saved : 330;
+    } catch {
+      return 330;
+    }
+  });
+  const [aiPaneWidth, setAiPaneWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("outlook_ai_w"));
+      return saved >= 260 && saved <= 680 ? saved : 350;
+    } catch {
+      return 350;
+    }
+  });
+  const [activeResize, setActiveResize] = useState<"sidebar" | "list" | "ai" | null>(null);
+  const resizeStartRef = useRef<{ pane: "sidebar" | "list" | "ai"; startX: number; startW: number } | null>(null);
+
+  const startResize = (pane: "sidebar" | "list" | "ai", e: React.MouseEvent) => {
+    e.preventDefault();
+    const startW = pane === "sidebar" ? sidebarWidth : pane === "list" ? listWidth : aiPaneWidth;
+    resizeStartRef.current = { pane, startX: e.clientX, startW };
+    setActiveResize(pane);
+  };
+
+  useEffect(() => {
+    if (!activeResize) return;
+    const onMove = (e: MouseEvent) => {
+      const drag = resizeStartRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startX;
+      if (drag.pane === "sidebar") {
+        const next = Math.min(360, Math.max(160, drag.startW + dx));
+        setSidebarWidth(next);
+        try { localStorage.setItem("outlook_sidebar_w", String(next)); } catch { /* ignore */ }
+      } else if (drag.pane === "list") {
+        const next = Math.min(560, Math.max(220, drag.startW + dx));
+        setListWidth(next);
+        try { localStorage.setItem("outlook_list_w", String(next)); } catch { /* ignore */ }
+      } else {
+        // AI pane sits on the right: dragging its left handle left increases its width.
+        const next = Math.min(680, Math.max(260, drag.startW - dx));
+        setAiPaneWidth(next);
+        try { localStorage.setItem("outlook_ai_w", String(next)); } catch { /* ignore */ }
+      }
+    };
+    const onUp = () => {
+      resizeStartRef.current = null;
+      setActiveResize(null);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [activeResize]);
   const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
   const [ribbonTab, setRibbonTab] = useState<"File" | "Home" | "View" | "Help">("Home");
 
@@ -1177,10 +1243,18 @@ export default function App() {
           </div>
 
           {/* 4. Multi-pane Workspace */}
-          <div className="flex min-h-0 flex-1 overflow-hidden border-t border-[#e5e5e5] bg-white">
+          <div
+            className={`flex min-h-0 flex-1 overflow-hidden border-t border-[#e5e5e5] bg-white ${
+              activeResize ? "select-none cursor-col-resize" : ""
+            }`}
+          >
             {/* Pane 1: Folder Sidebar */}
             {sidebarOpen && (
-            <aside className="hidden w-52 shrink-0 flex-col overflow-y-auto border-r border-[#e5e5e5] bg-[#f5f5f5] px-2 py-2 md:flex">
+            <>
+            <aside
+              style={{ width: sidebarWidth }}
+              className="hidden shrink-0 flex-col overflow-y-auto bg-[#f5f5f5] px-2 py-2 md:flex"
+            >
               <button
                 type="button"
                 onClick={() => setFavoritesOpen((v) => !v)}
@@ -1273,10 +1347,24 @@ export default function App() {
                 </div>
               )}
             </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize folder pane"
+              onMouseDown={(e) => startResize("sidebar", e)}
+              title="Drag to resize folders"
+              className={`hidden w-[5px] shrink-0 cursor-col-resize border-r border-[#e5e5e5] bg-[#f5f5f5] transition-colors hover:bg-[#0f6cbd]/40 md:block ${
+                activeResize === "sidebar" ? "bg-[#0f6cbd]/60" : ""
+              }`}
+            />
+            </>
             )}
 
             {/* Pane 2: Message List */}
-            <section className="flex w-[300px] shrink-0 flex-col border-r border-[#e5e5e5] bg-white lg:w-[340px]">
+            <section
+              style={{ width: listWidth }}
+              className="flex shrink-0 flex-col bg-white"
+            >
               <div className="flex items-center justify-between border-b border-[#e5e5e5] px-3 py-2">
                 <div className="flex items-center gap-4 text-[13px]">
                   <button
@@ -1597,6 +1685,17 @@ export default function App() {
               </div>
             </section>
 
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize mail list"
+              onMouseDown={(e) => startResize("list", e)}
+              title="Drag to resize mail list"
+              className={`w-[5px] shrink-0 cursor-col-resize border-r border-[#e5e5e5] bg-white transition-colors hover:bg-[#0f6cbd]/40 ${
+                activeResize === "list" ? "bg-[#0f6cbd]/60" : ""
+              }`}
+            />
+
             {/* Pane 3: Reading / New Mail Compose Pane */}
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#f5f5f5]">
               {sentToast && (
@@ -1783,7 +1882,9 @@ export default function App() {
                           title="Email content"
                           sandbox=""
                           srcDoc={wrapHtmlForIframe(selectedEmail.body_html)}
-                          className="h-[300px] w-full border-0 bg-white"
+                          className={`h-[300px] w-full border-0 bg-white ${
+                            activeResize ? "pointer-events-none" : ""
+                          }`}
                         />
                       ) : (
                         <div className="whitespace-pre-wrap">{selectedEmail.body_text}</div>
@@ -1920,8 +2021,21 @@ export default function App() {
             </div>
 
             {/* Pane 4: Collapsible Right AI Assistant / Copilot Pane */}
+            {aiPaneOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize AI Assistant pane"
+                onMouseDown={(e) => startResize("ai", e)}
+                title="Drag to resize AI Assistant"
+                className={`w-[5px] shrink-0 cursor-col-resize bg-[#f5f5f5] transition-colors hover:bg-[#0f6cbd]/40 ${
+                  activeResize === "ai" ? "bg-[#0f6cbd]/60" : ""
+                }`}
+              />
+            )}
             <AiPane
               open={aiPaneOpen}
+              width={aiPaneWidth}
               tab={aiTab}
               status={status}
               includeHistory={includeHistory}
@@ -1935,6 +2049,13 @@ export default function App() {
               draft={draft}
               hasSelectedEmail={Boolean(selectedEmail)}
               threadEmailCount={selectedThreadEmails.length}
+              loadedEmails={effectiveMessages.map((m) => ({
+                subject: m.subject,
+                sender: { name: m.from_name, address: m.from_address },
+                body_text: m.body_text || m.body_preview,
+                conversation_id: m.conversation_id,
+                message_id: m.id,
+              }))}
               onClose={() => setAiPaneOpen(false)}
               onTabChange={setAiTab}
               onToggleHistory={setIncludeHistory}

@@ -117,6 +117,15 @@ def _messages_for(task: str, content: str) -> list[dict[str, str]]:
             '"deadlines": ["<dates or deadlines mentioned, or empty array>"]}. '
             "Do not rename keys or nest them."
         ),
+        "rag_answer": (
+            "Answer the user's question directly in 2-4 concise sentences using ONLY the "
+            "retrieved email excerpts. Cite the relevant email subject(s). If the excerpts do not "
+            "contain the answer, say so clearly.\n"
+            "Example output:\n"
+            '{"answer": "Per the November Invoice email, the updated invoice and attendance sheet were sent for processing.", '
+            '"sources": ["Updated November & December Invoices"]}\n'
+            'Return ONLY a JSON object with EXACTLY these keys: {"answer": "<text>", "sources": ["<subject>"]}.'
+        ),
         "draft_reply": (
             "You are writing a REPLY email on behalf of the user (the recipient) back to the sender. "
             "RULES:\n"
@@ -283,6 +292,20 @@ async def draft_reply(content: str, settings: Settings) -> DraftReplyResponse:
 async def compose_email(content: str, settings: Settings) -> ComposeResponse:
     data = await _call("compose", content, COMPOSE_SCHEMA, settings)
     return ComposeResponse(**data)
+
+
+async def answer_with_rag(question: str, context_blocks: str, settings: Settings) -> dict:
+    schema = {
+        "type": "object",
+        "properties": {
+            "answer": {"type": "string", "minLength": 1},
+            "sources": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+        },
+        "required": ["answer", "sources"],
+        "additionalProperties": False,
+    }
+    content = f"RETRIEVED EMAIL EXCERPTS:\n{context_blocks}\n\nQUESTION: {question}"
+    return await _call("rag_answer", content, schema, settings)
 
 
 async def run_with_fallback(

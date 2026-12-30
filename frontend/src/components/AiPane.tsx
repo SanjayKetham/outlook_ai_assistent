@@ -1,13 +1,16 @@
 import type { DraftReplyResponse, SummaryResponse } from "../types/ai";
 import type { OutlookStatus } from "../types/mail";
+import type { EmailContext } from "../services/api";
 import { DraftView } from "./DraftView";
 import { CloseIcon, CopilotLogo, SparkleIcon } from "./Icons";
+import { RagView } from "./RagView";
 import { SummaryView } from "./SummaryView";
 
-export type AiTab = "summarize" | "reply";
+export type AiTab = "summarize" | "reply" | "ask";
 
 interface Props {
   open: boolean;
+  width?: number;
   tab: AiTab;
   status: OutlookStatus | null;
   includeHistory: boolean;
@@ -21,6 +24,7 @@ interface Props {
   draft: DraftReplyResponse | null;
   hasSelectedEmail: boolean;
   threadEmailCount?: number;
+  loadedEmails?: EmailContext[];
   onClose: () => void;
   onTabChange: (tab: AiTab) => void;
   onToggleHistory: (next: boolean) => void;
@@ -31,6 +35,7 @@ interface Props {
 
 export function AiPane({
   open,
+  width = 350,
   tab,
   status,
   includeHistory,
@@ -44,6 +49,7 @@ export function AiPane({
   draft,
   hasSelectedEmail,
   threadEmailCount = 1,
+  loadedEmails = [],
   onClose,
   onTabChange,
   onToggleHistory,
@@ -54,7 +60,10 @@ export function AiPane({
   if (!open) return null;
 
   return (
-    <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#e5e5e5] bg-white xl:w-[350px]">
+    <aside
+      style={{ width }}
+      className="flex shrink-0 flex-col border-l border-[#e5e5e5] bg-white"
+    >
       <div className="flex items-center justify-between border-b border-[#e5e5e5] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <CopilotLogo size={22} />
@@ -76,7 +85,7 @@ export function AiPane({
       </div>
 
       <div className="border-b border-[#e5e5e5] px-3 py-2.5">
-        <div className="grid grid-cols-2 gap-1 rounded-md bg-[#f3f2f1] p-0.5 text-xs">
+        <div className="grid grid-cols-3 gap-1 rounded-md bg-[#f3f2f1] p-0.5 text-xs">
           <button
             type="button"
             onClick={() => onTabChange("summarize")}
@@ -97,10 +106,23 @@ export function AiPane({
                 : "text-gray-600 hover:text-gray-900"
             }`}
           >
-            Draft Reply
+            Draft
+          </button>
+          <button
+            type="button"
+            onClick={() => onTabChange("ask")}
+            className={`rounded px-2 py-1.5 font-medium transition ${
+              tab === "ask"
+                ? "bg-white text-[#0f6cbd] shadow-xs"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Ask Mail
           </button>
         </div>
 
+        {tab !== "ask" && (
+        <>
         <label className="mt-2.5 flex cursor-pointer items-start gap-2 text-[11px] text-gray-600">
           <input
             type="checkbox"
@@ -144,10 +166,14 @@ export function AiPane({
             Summarize full thread ({threadEmailCount} emails)
           </button>
         )}
+        </>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {tab === "summarize" ? (
+        {tab === "ask" ? (
+          <RagView loadedEmails={loadedEmails} />
+        ) : tab === "summarize" ? (
           <SummaryView
             summary={summary}
             notice={notice}

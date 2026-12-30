@@ -110,6 +110,45 @@ export async function summarizeBatch(
   );
 }
 
+export interface RagStatus {
+  backend: string;
+  embedding_model: string;
+  indexed_chunks: number;
+  indexed_emails: number;
+  dimension: number | null;
+  storage_path: string;
+}
+
+export interface RagAskResponse {
+  mode: "ai" | "fallback" | "empty";
+  answer: string;
+  sources: string[];
+  notice?: string | null;
+  matches: {
+    message_id: string;
+    subject: string;
+    sender_name: string;
+    score: number;
+    snippet: string;
+  }[];
+}
+
+export async function getRagStatus(): Promise<RagStatus> {
+  return request<RagStatus>("/api/rag/status");
+}
+
+export async function indexEmailsRag(emails: EmailContext[]): Promise<RagStatus> {
+  return post<RagStatus>("/api/rag/index", { emails });
+}
+
+export async function clearRagIndex(): Promise<RagStatus> {
+  return request<RagStatus>("/api/rag/index", { method: "DELETE" });
+}
+
+export async function askEmailsRag(question: string, top_k?: number): Promise<RagAskResponse> {
+  return post<RagAskResponse>("/api/rag/ask", { question, top_k });
+}
+
 export async function draftReply(
   email: EmailContext,
   includeHistory: boolean,

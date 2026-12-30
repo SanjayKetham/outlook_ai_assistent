@@ -4,3 +4,6 @@ pydantic>=2
 requests
 httpx
 pytest
+python-dotenv
+faiss-cpu
+numpy

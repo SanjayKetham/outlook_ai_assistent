@@ -46,6 +46,13 @@ class Settings:
     chunk_batch_size: int = 5
     chunk_max_chars: int = 6_000
 
+    # Local Vector DB (FAISS) + Ollama embeddings (RAG).
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    embedding_model: str = "nomic-embed-text"
+    vector_db_dir: str = str(Path(__file__).resolve().parent.parent / "data" / "faiss_index")
+    rag_top_k: int = 5
+    rag_chunk_chars: int = 1_500
+
     # Browser origins allowed to call the API during development.
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://localhost:3000")
 
@@ -75,6 +82,15 @@ class Settings:
             max_history_chars=int(_env("MAX_HISTORY_CHARS", "8000")),
             chunk_batch_size=int(_env("CHUNK_BATCH_SIZE", "5")),
             chunk_max_chars=int(_env("CHUNK_MAX_CHARS", "6000")),
+            ollama_base_url=(_env("OLLAMA_BASE_URL", "http://127.0.0.1:11434") or "").rstrip("/"),
+            embedding_model=_env("EMBEDDING_MODEL", "nomic-embed-text") or "nomic-embed-text",
+            vector_db_dir=_env(
+                "VECTOR_DB_DIR",
+                str(Path(__file__).resolve().parent.parent / "data" / "faiss_index"),
+            )
+            or str(Path(__file__).resolve().parent.parent / "data" / "faiss_index"),
+            rag_top_k=int(_env("RAG_TOP_K", "5")),
+            rag_chunk_chars=int(_env("RAG_CHUNK_CHARS", "1500")),
             cors_origins=origins,
         )
 
